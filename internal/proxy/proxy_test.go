@@ -2,11 +2,11 @@ package proxy
 
 import (
 	"io"
-	"strings"
-	"sync/atomic"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"loadbalancer/internal/pool"
