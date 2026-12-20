@@ -1,0 +1,42 @@
+# Demo: 3 backends behind the balancer, scraped by Prometheus, charted by Grafana.
+# Usage is in the README's "Demo" section.
+name: lb-demo
+
+x-app: &app
+  image: go-load-balancer:demo
+  build: ../..
+
+services:
+  backend1: { <<: *app, entrypoint: ["/backend", "-port", "9001"] }
+  backend2: { <<: *app, entrypoint: ["/backend", "-port", "9002"] }
+  backend3: { <<: *app, entrypoint: ["/backend", "-port", "9003"] }
+
+  lb:
+    <<: *app
+    entrypoint: ["/lb", "-config", "/config/lb.json", "-metrics", ":9100"]
+    volumes: ["./config:/config:ro"] # a directory, so edits that replace the file still reach the container
+    ports: ["8080:8080"]
+    depends_on: [backend1, backend2, backend3]
+
+  # shortcut: unpinned image tags, pin them if the demo must keep working unchanged
+  prometheus:
+    image: prom/prometheus:latest
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/lb.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+
+  loadtest:
+    <<: *app
+    profiles: [load] # only runs when asked: docker compose run --rm loadtest
+    entrypoint: ["/loadtest", "-url", "http://lb:8080", "-c", "16"]
+    command: ["-d", "120s"]
