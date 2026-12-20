@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"io"
+	"strings"
+	"sync/atomic"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,7 +46,7 @@ func first(bs []*pool.Backend) *pool.Backend { return bs[0] }
 
 func TestProxiesToBackend(t *testing.T) {
 	b := backendFor(t, newBackend(t, "a"))
-	lb := httptest.NewServer(New(pool.New([]*pool.Backend{b}, first)))
+	lb := httptest.NewServer(New(pool.New([]*pool.Backend{b}, first), 0))
 	defer lb.Close()
 
 	code, body := get(t, lb.URL)
@@ -58,7 +60,7 @@ func TestProxiesToBackend(t *testing.T) {
 
 func TestRoundRobinAndNoHealthyBackend(t *testing.T) {
 	a, b := backendFor(t, newBackend(t, "a")), backendFor(t, newBackend(t, "b"))
-	lb := httptest.NewServer(New(pool.New([]*pool.Backend{a, b}, pool.RoundRobin())))
+	lb := httptest.NewServer(New(pool.New([]*pool.Backend{a, b}, pool.RoundRobin()), 0))
 	defer lb.Close()
 
 	for _, want := range []string{"a", "b", "a"} {
@@ -71,5 +73,52 @@ func TestRoundRobinAndNoHealthyBackend(t *testing.T) {
 	b.SetAlive(false)
 	if code, _ := get(t, lb.URL); code != http.StatusServiceUnavailable {
 		t.Fatalf("all dead: got %d, want 503", code)
+	}
+}
+
+// deadBackend returns a backend whose server is already closed, so every dial fails.
+func deadBackend(t *testing.T) *pool.Backend {
+	s := httptest.NewServer(http.NotFoundHandler())
+	b := backendFor(t, s)
+	s.Close()
+	return b
+}
+
+func TestRetryOnDeadBackend(t *testing.T) {
+	dead, live := deadBackend(t), backendFor(t, newBackend(t, "live"))
+	lb := httptest.NewServer(New(pool.New([]*pool.Backend{dead, live}, pool.RoundRobin()), 2))
+	defer lb.Close()
+
+	for i := 0; i < 4; i++ {
+		if code, body := get(t, lb.URL); code != 200 || !strings.HasPrefix(body, "live") {
+			t.Fatalf("request %d: got %d %q, want 200 from live", i, code, body)
+		}
+	}
+	if dead.Alive() {
+		t.Fatal("failed backend should be marked dead")
+	}
+	if dead.Active() != 0 || live.Active() != 0 {
+		t.Fatal("active counters leaked")
+	}
+}
+
+func TestNoRetryForRequestWithBody(t *testing.T) {
+	var hits atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer s.Close()
+	// round-robin starts at index 0, so the first try goes to the dead backend
+	lb := httptest.NewServer(New(pool.New([]*pool.Backend{deadBackend(t), backendFor(t, s)}, pool.RoundRobin()), 2))
+	defer lb.Close()
+
+	resp, err := http.Post(lb.URL, "text/plain", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("got %d, want 502", resp.StatusCode)
+	}
+	if hits.Load() != 0 {
+		t.Fatal("POST with body was replayed to another backend")
 	}
 }
