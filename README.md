@@ -35,5 +35,27 @@ Stop one backend and traffic keeps flowing to the other. Start it again and it r
 ## Test
 
 ```sh
-go test -race ./...
+go test -race ./...                              # includes a chaos test that crashes a backend under load
+go test -run '^$' -bench Proxy ./internal/proxy  # per-request cost of the proxy
+```
+
+## Results
+
+Measured with `cmd/loadtest`: 32 workers sending `GET /` for 10 s. The load generator, the balancer and the backends all ran on one laptop (i7-12700H, 16 GB, Windows 11, Go 1.27.5).
+
+| Setup | Throughput | p50 | p99 | Failed |
+|---|---|---|---|---|
+| Direct to one backend | 9,284 req/s | 2.6 ms | 13.5 ms | 0 |
+| Through the balancer, 1 backend | 3,832 req/s | 7.7 ms | 20.5 ms | 0 |
+| Through the balancer, 3 backends | 3,950 req/s | 7.6 ms | 18.9 ms | 0 |
+| **3 backends, one killed 5 s into a 15 s run** | 4,378 req/s | 6.8 ms | 17.7 ms | **0 of 65,663** |
+
+- **A crash costs nothing:** when a backend process was killed mid-run, the balancer marked it dead after 3 errors in a row, and retries sent those requests to the other backends. No client request failed. `TestChaosBackendKilledUnderLoad` checks the same thing on every test run.
+- **Where the overhead goes:** proxying doubles the network hops, and with everything sharing one machine, the CPU profile puts most of the time in the Go scheduler and Windows socket syscalls rather than in the balancer's own code. Connections to the backends are reused (no TIME_WAIT growth under load). Pooling the proxy's 32 KB copy buffers halved memory per request but did not improve speed, so it was left out.
+- Adding backends doesn't raise throughput here, because they share the same CPU as the balancer and the load generator. Spreading the backends across machines would.
+
+To reproduce, run three backends, the balancer and:
+
+```sh
+go run ./cmd/loadtest -url http://localhost:8080 -c 32 -d 10s
 ```
