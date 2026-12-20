@@ -1,5 +1,7 @@
 # loadbalancer
 
+[![CI](https://github.com/abizermurtuza/go-load-balancer/actions/workflows/ci.yml/badge.svg)](https://github.com/abizermurtuza/go-load-balancer/actions/workflows/ci.yml)
+
 An HTTP load balancer written in Go using only the standard library.
 
 - **Algorithms:** `round-robin`, or `least-conn` using power of two random choices: two random healthy backends are compared and the less busy one wins, so equally idle backends share traffic
