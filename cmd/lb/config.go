@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -36,14 +35,6 @@ func (d *duration) UnmarshalJSON(b []byte) error {
 	v, err := time.ParseDuration(s)
 	*d = duration(v)
 	return err
-}
-
-func loadConfig(path string) (*config, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return parseConfig(data)
 }
 
 func parseConfig(data []byte) (*config, error) {

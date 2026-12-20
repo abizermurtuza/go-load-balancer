@@ -11,9 +11,6 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
-
-	"loadbalancer/internal/pool"
-	"loadbalancer/internal/proxy"
 )
 
 func main() {
@@ -26,28 +23,24 @@ func main() {
 }
 
 func run(cfgPath string) error {
-	cfg, err := loadConfig(cfgPath)
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return err
+	}
+	cfg, err := parseConfig(data)
 	if err != nil {
 		return err
 	}
 
-	backends := make([]*pool.Backend, len(cfg.urls))
-	for i, u := range cfg.urls {
-		backends[i] = pool.NewBackend(u)
-	}
-	pick := pool.LeastConn
-	if cfg.Algorithm == "round-robin" {
-		pick = pool.RoundRobin()
-	}
-	p := pool.New(backends, pick)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go p.HealthCheck(ctx, cfg.Health.Path, time.Duration(cfg.Health.Interval), time.Duration(cfg.Health.Timeout))
+	var lb balancer
+	lb.apply(ctx, cfg)
+	go lb.watchConfig(ctx, cfgPath, data, 2*time.Second, cfg.Listen)
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           proxy.New(p, cfg.Retries),
+		Handler:           lb.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		// shortcut: these cap uploads and downloads at about a minute, raise them for large files or streaming
 		ReadTimeout:  60 * time.Second,
@@ -56,7 +49,7 @@ func run(cfgPath string) error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("listening", "addr", cfg.Listen, "algorithm", cfg.Algorithm, "backends", len(backends))
+	slog.Info("listening", "addr", cfg.Listen, "algorithm", cfg.Algorithm, "backends", len(cfg.urls))
 
 	select {
 	case err := <-errc:
