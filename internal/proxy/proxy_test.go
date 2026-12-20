@@ -55,3 +55,21 @@ func TestProxiesToBackend(t *testing.T) {
 		t.Fatalf("active = %d after request, want 0", b.Active())
 	}
 }
+
+func TestRoundRobinAndNoHealthyBackend(t *testing.T) {
+	a, b := backendFor(t, newBackend(t, "a")), backendFor(t, newBackend(t, "b"))
+	lb := httptest.NewServer(New(pool.New([]*pool.Backend{a, b}, pool.RoundRobin())))
+	defer lb.Close()
+
+	for _, want := range []string{"a", "b", "a"} {
+		if _, body := get(t, lb.URL); body[:1] != want {
+			t.Fatalf("got %q, want backend %s", body, want)
+		}
+	}
+
+	a.SetAlive(false)
+	b.SetAlive(false)
+	if code, _ := get(t, lb.URL); code != http.StatusServiceUnavailable {
+		t.Fatalf("all dead: got %d, want 503", code)
+	}
+}
