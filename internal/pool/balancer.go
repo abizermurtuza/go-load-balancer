@@ -1,6 +1,9 @@
 package pool
 
-import "sync/atomic"
+import (
+	"math/rand/v2"
+	"sync/atomic"
+)
 
 // RoundRobin returns a Picker that cycles through the backends and skips dead ones.
 func RoundRobin() Picker {
@@ -16,13 +19,29 @@ func RoundRobin() Picker {
 	}
 }
 
-// LeastConn picks the alive backend with the fewest in-flight requests; ties go to the earliest.
+// LeastConn samples two distinct alive backends at random and returns the one with fewer
+// in-flight requests ("power of two random choices"). Unlike a full scan it never sends
+// every request to the first of several equally idle backends.
 func LeastConn(bs []*Backend) *Backend {
-	var best *Backend
+	alive := make([]*Backend, 0, len(bs))
 	for _, b := range bs {
-		if b.Alive() && (best == nil || b.Active() < best.Active()) {
-			best = b
+		if b.Alive() {
+			alive = append(alive, b)
 		}
 	}
-	return best
+	switch len(alive) {
+	case 0:
+		return nil
+	case 1:
+		return alive[0]
+	}
+	i := rand.IntN(len(alive))
+	j := rand.IntN(len(alive) - 1)
+	if j >= i {
+		j++ // distinct from i
+	}
+	if alive[j].Active() < alive[i].Active() {
+		return alive[j]
+	}
+	return alive[i]
 }
