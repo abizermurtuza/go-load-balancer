@@ -43,3 +43,24 @@ func TestRoundRobin(t *testing.T) {
 		t.Fatal("empty pool: want nil")
 	}
 }
+
+func TestLeastConn(t *testing.T) {
+	bs := backends(3)
+	bs[0].Acquire()
+	bs[0].Acquire()
+	bs[1].Acquire()
+	if b := LeastConn(bs); b != bs[2] {
+		t.Fatalf("got %s, want c (0 active)", b.URL.Host)
+	}
+
+	bs[2].SetAlive(false)
+	if b := LeastConn(bs); b != bs[1] {
+		t.Fatalf("got %s, want b (fewest among alive)", b.URL.Host)
+	}
+
+	bs[0].SetAlive(false)
+	bs[1].SetAlive(false)
+	if b := LeastConn(bs); b != nil {
+		t.Fatal("all dead: want nil")
+	}
+}

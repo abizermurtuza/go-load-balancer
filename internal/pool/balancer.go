@@ -15,3 +15,14 @@ func RoundRobin() Picker {
 		return nil
 	}
 }
+
+// LeastConn picks the alive backend with the fewest in-flight requests; ties go to the earliest.
+func LeastConn(bs []*Backend) *Backend {
+	var best *Backend
+	for _, b := range bs {
+		if b.Alive() && (best == nil || b.Active() < best.Active()) {
+			best = b
+		}
+	}
+	return best
+}
