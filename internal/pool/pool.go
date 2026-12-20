@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"sync/atomic"
+	"time"
 )
 
 // Backend is one upstream server. All fields are safe for concurrent use.
@@ -13,6 +14,11 @@ type Backend struct {
 	alive  atomic.Bool
 	active atomic.Int64 // in-flight requests
 	fails  atomic.Int32 // consecutive failed requests since the last success
+
+	// for metrics
+	Latency   Histogram        // time until the backend's response headers
+	responses [5]atomic.Uint64 // by status class: 1xx..5xx
+	errors    atomic.Uint64    // requests that got no response: refused, reset, timed out
 }
 
 // NewBackend returns a backend that starts out alive.
@@ -39,14 +45,33 @@ func (b *Backend) SetAlive(v bool) bool {
 // RecordFailure counts one failed request. On the threshold-th failure in a row the
 // backend is marked dead, and RecordFailure reports whether that just happened.
 func (b *Backend) RecordFailure(threshold int32) bool {
+	b.errors.Add(1)
 	if b.fails.Add(1) < threshold {
 		return false
 	}
 	return b.SetAlive(false)
 }
 
-// RecordSuccess resets the consecutive failure count.
-func (b *Backend) RecordSuccess() { b.fails.Store(0) }
+// RecordResponse counts a response that took d to arrive and resets the consecutive
+// failure count: any response, even a 500, means the backend is reachable.
+func (b *Backend) RecordResponse(code int, d time.Duration) {
+	b.fails.Store(0)
+	if c := code/100 - 1; c >= 0 && c < len(b.responses) {
+		b.responses[c].Add(1)
+	}
+	b.Latency.Observe(d)
+}
+
+// Responses returns how many responses arrived per status class, 1xx first.
+func (b *Backend) Responses() (byClass [5]uint64) {
+	for i := range b.responses {
+		byClass[i] = b.responses[i].Load()
+	}
+	return byClass
+}
+
+// Errors returns how many requests got no response at all.
+func (b *Backend) Errors() uint64 { return b.errors.Load() }
 
 // Picker chooses an alive backend, or returns nil if there is none.
 type Picker func(backends []*Backend) *Backend

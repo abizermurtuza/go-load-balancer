@@ -3,6 +3,7 @@ package pool
 import (
 	"net/url"
 	"testing"
+	"time"
 )
 
 func backends(n int) []*Backend {
@@ -97,7 +98,7 @@ func TestFailureThreshold(t *testing.T) {
 	if fail(2) || !b.Alive() {
 		t.Fatal("2 of 3 failures: want still alive")
 	}
-	b.RecordSuccess()
+	b.RecordResponse(200, time.Millisecond)
 	if fail(2) || !b.Alive() {
 		t.Fatal("success should reset the count")
 	}
@@ -123,5 +124,23 @@ func TestNextExcludes(t *testing.T) {
 	}
 	if p.Next(bs...) != nil {
 		t.Fatal("everything excluded: want nil")
+	}
+}
+
+func TestResponseCounters(t *testing.T) {
+	b := backends(1)[0]
+	b.RecordResponse(200, time.Millisecond)
+	b.RecordResponse(204, time.Millisecond)
+	b.RecordResponse(503, time.Millisecond)
+	b.RecordResponse(999, time.Millisecond) // nonsense code: timed, not classed
+	b.RecordFailure(3)
+	if got := b.Responses(); got != [5]uint64{0, 2, 0, 0, 1} {
+		t.Fatalf("responses = %v", got)
+	}
+	if b.Errors() != 1 {
+		t.Fatalf("errors = %d, want 1", b.Errors())
+	}
+	if counts, _ := b.Latency.Cumulative(); counts[len(Buckets)] != 4 {
+		t.Fatalf("latency count = %d, want 4", counts[len(Buckets)])
 	}
 }
