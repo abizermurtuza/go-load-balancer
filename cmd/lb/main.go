@@ -15,14 +15,15 @@ import (
 
 func main() {
 	cfgPath := flag.String("config", "config.json", "path to the JSON config file")
+	metricsAddr := flag.String("metrics", "", "address to serve Prometheus metrics on, e.g. :9100 (off if empty)")
 	flag.Parse()
-	if err := run(*cfgPath); err != nil {
+	if err := run(*cfgPath, *metricsAddr); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(cfgPath string) error {
+func run(cfgPath, metricsAddr string) error {
 	data, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return err
@@ -47,9 +48,16 @@ func run(cfgPath string) error {
 		WriteTimeout: 90 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
-	errc := make(chan error, 1)
+	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
 	slog.Info("listening", "addr", cfg.Listen, "algorithm", cfg.Algorithm, "backends", len(cfg.urls))
+
+	// a separate listener, so /metrics never shadows a backend path and can stay off the public port
+	metrics := &http.Server{Addr: metricsAddr, Handler: http.HandlerFunc(lb.handler.ServeMetrics), ReadHeaderTimeout: 10 * time.Second}
+	if metricsAddr != "" {
+		go func() { errc <- metrics.ListenAndServe() }()
+		slog.Info("serving metrics", "addr", metricsAddr)
+	}
 
 	select {
 	case err := <-errc:
@@ -59,6 +67,7 @@ func run(cfgPath string) error {
 	slog.Info("shutting down, draining in-flight requests")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	_ = metrics.Close()
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
