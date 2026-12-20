@@ -26,6 +26,7 @@ type target struct {
 	rt      *routing        // the config snapshot this request uses for every attempt
 	tried   []*pool.Backend // backends that already failed this request
 	orig    *http.Request   // the client's request, untouched, for retries
+	start   time.Time       // when this attempt was sent
 }
 
 // routing is the part of the config that a reload swaps.
@@ -37,6 +38,11 @@ type routing struct {
 type Handler struct {
 	rt atomic.Pointer[routing]
 	rp *httputil.ReverseProxy
+
+	// for metrics
+	retries    atomic.Uint64
+	badGateway atomic.Uint64 // 502s the balancer sent because no backend answered
+	noBackend  atomic.Uint64 // 503s the balancer sent because none was alive
 }
 
 // New returns a handler that retries a failed request on another backend up to retries times.
@@ -59,7 +65,8 @@ func New(p *pool.Pool, retries int) *Handler {
 			ForceAttemptHTTP2:     true,
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			resp.Request.Context().Value(ctxKey{}).(target).backend.RecordSuccess()
+			t := resp.Request.Context().Value(ctxKey{}).(target)
+			t.backend.RecordResponse(resp.StatusCode, time.Since(t.start))
 			return nil
 		},
 		ErrorHandler: h.handleError,
@@ -78,15 +85,17 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, rt *routing, tri
 	b := rt.pool.Next(tried...)
 	if b == nil {
 		if len(tried) > 0 {
+			h.badGateway.Add(1)
 			http.Error(w, "bad gateway", http.StatusBadGateway) // every candidate failed
 		} else {
+			h.noBackend.Add(1)
 			http.Error(w, "no healthy backend", http.StatusServiceUnavailable)
 		}
 		return
 	}
 	b.Acquire()
 	defer b.Release()
-	h.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, target{backend: b, rt: rt, tried: tried, orig: r})))
+	h.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, target{backend: b, rt: rt, tried: tried, orig: r, start: time.Now()})))
 }
 
 func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error) {
@@ -99,9 +108,11 @@ func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error)
 		slog.Info("backend state changed", "backend", t.backend.URL, "alive", false)
 	}
 	if len(t.tried) < t.rt.retries && replayable(t.orig) {
+		h.retries.Add(1)
 		h.serve(w, t.orig, t.rt, append(slices.Clip(t.tried), t.backend))
 		return
 	}
+	h.badGateway.Add(1)
 	http.Error(w, "bad gateway", http.StatusBadGateway)
 }
 
