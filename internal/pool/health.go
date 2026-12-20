@@ -53,6 +53,6 @@ func probe(ctx context.Context, client *http.Client, url string) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) // drain so the connection is reused
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) // drain so the connection is reused
 	return resp.StatusCode < 400
 }

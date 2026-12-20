@@ -16,7 +16,7 @@ import (
 func newBackend(t *testing.T, name string) *httptest.Server {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, name+" "+r.Header.Get("X-Forwarded-For"))
+		_, _ = io.WriteString(w, name+" "+r.Header.Get("X-Forwarded-For"))
 	}))
 	t.Cleanup(s.Close)
 	return s

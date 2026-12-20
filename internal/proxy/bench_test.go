@@ -11,7 +11,7 @@ import (
 
 // BenchmarkProxy measures one proxied GET end to end over loopback, from parallel clients.
 func BenchmarkProxy(b *testing.B) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
 	defer s.Close()
 	be := backendFor(b, s)
 	lb := httptest.NewServer(New(pool.New([]*pool.Backend{be}, pool.RoundRobin()), 2))
@@ -27,7 +27,9 @@ func BenchmarkProxy(b *testing.B) {
 				b.Error(err)
 				return
 			}
-			io.Copy(io.Discard, resp.Body)
+			if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+				b.Error(err)
+			}
 			resp.Body.Close()
 		}
 	})

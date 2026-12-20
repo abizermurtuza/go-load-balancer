@@ -88,11 +88,17 @@ func TestLeastConn(t *testing.T) {
 
 func TestFailureThreshold(t *testing.T) {
 	b := backends(1)[0]
-	if b.RecordFailure(3) || b.RecordFailure(3) || !b.Alive() {
+	fail := func(n int) (died bool) {
+		for range n {
+			died = b.RecordFailure(3) || died
+		}
+		return died
+	}
+	if fail(2) || !b.Alive() {
 		t.Fatal("2 of 3 failures: want still alive")
 	}
 	b.RecordSuccess()
-	if b.RecordFailure(3) || b.RecordFailure(3) || !b.Alive() {
+	if fail(2) || !b.Alive() {
 		t.Fatal("success should reset the count")
 	}
 	if !b.RecordFailure(3) || b.Alive() {

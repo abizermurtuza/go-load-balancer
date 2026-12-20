@@ -45,7 +45,7 @@ func TestChaosBackendKilledUnderLoad(t *testing.T) {
 
 	time.Sleep(500 * time.Millisecond)
 	// hard crash: refuse new connections and cut the open ones, mid-request or not
-	servers[0].Listener.Close()
+	_ = servers[0].Listener.Close()
 	servers[0].CloseClientConnections()
 	wg.Wait()
 
