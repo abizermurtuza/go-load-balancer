@@ -22,7 +22,7 @@ func newBackend(t *testing.T, name string) *httptest.Server {
 	return s
 }
 
-func backendFor(t *testing.T, s *httptest.Server) *pool.Backend {
+func backendFor(t testing.TB, s *httptest.Server) *pool.Backend {
 	t.Helper()
 	u, err := url.Parse(s.URL)
 	if err != nil {

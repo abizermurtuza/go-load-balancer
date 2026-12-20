@@ -13,7 +13,7 @@ import (
 func BenchmarkProxy(b *testing.B) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
 	defer s.Close()
-	be := backendFor(&testing.T{}, s)
+	be := backendFor(b, s)
 	lb := httptest.NewServer(New(pool.New([]*pool.Backend{be}, pool.RoundRobin()), 2))
 	defer lb.Close()
 	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 256}}
