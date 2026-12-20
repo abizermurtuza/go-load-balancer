@@ -65,8 +65,15 @@ func run(url string, workers int, dur time.Duration) result {
 					}
 					continue
 				}
-				io.Copy(io.Discard, resp.Body)
+				_, err = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
+				if err != nil { // a response cut off mid-body is a failure, not a success
+					r.errors++
+					if r.firstErr == nil {
+						r.firstErr = err
+					}
+					continue
+				}
 				if resp.StatusCode != http.StatusOK {
 					r.non200++
 					continue
