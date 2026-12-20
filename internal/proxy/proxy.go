@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"loadbalancer/internal/pool"
@@ -22,19 +23,26 @@ const maxFails = 3
 // target is the per-attempt state carried in the request context.
 type target struct {
 	backend *pool.Backend
+	rt      *routing        // the config snapshot this request uses for every attempt
 	tried   []*pool.Backend // backends that already failed this request
 	orig    *http.Request   // the client's request, untouched, for retries
 }
 
-type Handler struct {
+// routing is the part of the config that a reload swaps.
+type routing struct {
 	pool    *pool.Pool
 	retries int
-	rp      *httputil.ReverseProxy
+}
+
+type Handler struct {
+	rt atomic.Pointer[routing]
+	rp *httputil.ReverseProxy
 }
 
 // New returns a handler that retries a failed request on another backend up to retries times.
 func New(p *pool.Pool, retries int) *Handler {
-	h := &Handler{pool: p, retries: retries}
+	h := &Handler{}
+	h.Update(p, retries)
 	h.rp = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(pr.In.Context().Value(ctxKey{}).(target).backend.URL)
@@ -59,10 +67,15 @@ func New(p *pool.Pool, retries int) *Handler {
 	return h
 }
 
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.serve(w, r, nil) }
+// Update swaps in a new pool and retry count. Requests already running finish with the old ones.
+func (h *Handler) Update(p *pool.Pool, retries int) {
+	h.rt.Store(&routing{pool: p, retries: retries})
+}
 
-func (h *Handler) serve(w http.ResponseWriter, r *http.Request, tried []*pool.Backend) {
-	b := h.pool.Next(tried...)
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.serve(w, r, h.rt.Load(), nil) }
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, rt *routing, tried []*pool.Backend) {
+	b := rt.pool.Next(tried...)
 	if b == nil {
 		if len(tried) > 0 {
 			http.Error(w, "bad gateway", http.StatusBadGateway) // every candidate failed
@@ -73,7 +86,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, tried []*pool.Ba
 	}
 	b.Acquire()
 	defer b.Release()
-	h.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, target{backend: b, tried: tried, orig: r})))
+	h.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, target{backend: b, rt: rt, tried: tried, orig: r})))
 }
 
 func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error) {
@@ -85,8 +98,8 @@ func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error)
 	if t.backend.RecordFailure(maxFails) {
 		slog.Info("backend state changed", "backend", t.backend.URL, "alive", false)
 	}
-	if len(t.tried) < h.retries && replayable(t.orig) {
-		h.serve(w, t.orig, append(slices.Clip(t.tried), t.backend))
+	if len(t.tried) < t.rt.retries && replayable(t.orig) {
+		h.serve(w, t.orig, t.rt, append(slices.Clip(t.tried), t.backend))
 		return
 	}
 	http.Error(w, "bad gateway", http.StatusBadGateway)

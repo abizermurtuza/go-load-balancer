@@ -144,3 +144,18 @@ func TestRetrySkipsBackendThatFailed(t *testing.T) {
 		t.Fatal("one failure is below the threshold: want still alive")
 	}
 }
+
+func TestUpdateSwapsPool(t *testing.T) {
+	a, b := backendFor(t, newBackend(t, "a")), backendFor(t, newBackend(t, "b"))
+	h := New(pool.New([]*pool.Backend{a}, pool.RoundRobin()), 0)
+	lb := httptest.NewServer(h)
+	defer lb.Close()
+
+	if _, body := get(t, lb.URL); !strings.HasPrefix(body, "a") {
+		t.Fatalf("before update: got %q", body)
+	}
+	h.Update(pool.New([]*pool.Backend{b}, pool.RoundRobin()), 0)
+	if _, body := get(t, lb.URL); !strings.HasPrefix(body, "b") {
+		t.Fatalf("after update: got %q", body)
+	}
+}
