@@ -33,3 +33,10 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: latest
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the demo image
+        run: docker build -t go-load-balancer:ci .
