@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"slices"
 	"time"
 
 	"loadbalancer/internal/pool"
@@ -14,11 +15,15 @@ import (
 
 type ctxKey struct{}
 
+// maxFails is how many failed requests in a row mark a backend dead before its health check does.
+// shortcut: hardcoded, move to config if different backends need different tolerances
+const maxFails = 3
+
 // target is the per-attempt state carried in the request context.
 type target struct {
 	backend *pool.Backend
-	attempt int
-	orig    *http.Request // the client's request, untouched, for retries
+	tried   []*pool.Backend // backends that already failed this request
+	orig    *http.Request   // the client's request, untouched, for retries
 }
 
 type Handler struct {
@@ -45,22 +50,30 @@ func New(p *pool.Pool, retries int) *Handler {
 			MaxIdleConnsPerHost:   32,
 			ForceAttemptHTTP2:     true,
 		},
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Request.Context().Value(ctxKey{}).(target).backend.RecordSuccess()
+			return nil
+		},
 		ErrorHandler: h.handleError,
 	}
 	return h
 }
 
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.serve(w, r, 0) }
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.serve(w, r, nil) }
 
-func (h *Handler) serve(w http.ResponseWriter, r *http.Request, attempt int) {
-	b := h.pool.Next()
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, tried []*pool.Backend) {
+	b := h.pool.Next(tried...)
 	if b == nil {
-		http.Error(w, "no healthy backend", http.StatusServiceUnavailable)
+		if len(tried) > 0 {
+			http.Error(w, "bad gateway", http.StatusBadGateway) // every candidate failed
+		} else {
+			http.Error(w, "no healthy backend", http.StatusServiceUnavailable)
+		}
 		return
 	}
 	b.Acquire()
 	defer b.Release()
-	h.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, target{backend: b, attempt: attempt, orig: r})))
+	h.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, target{backend: b, tried: tried, orig: r})))
 }
 
 func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error) {
@@ -68,12 +81,12 @@ func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error)
 		return // client went away: not the backend's fault, nobody to answer
 	}
 	t := r.Context().Value(ctxKey{}).(target)
-	slog.Warn("proxy error", "backend", t.backend.URL, "attempt", t.attempt, "err", err)
-	if t.backend.SetAlive(false) {
+	slog.Warn("proxy error", "backend", t.backend.URL, "attempt", len(t.tried), "err", err)
+	if t.backend.RecordFailure(maxFails) {
 		slog.Info("backend state changed", "backend", t.backend.URL, "alive", false)
 	}
-	if t.attempt < h.retries && replayable(t.orig) {
-		h.serve(w, t.orig, t.attempt+1)
+	if len(t.tried) < h.retries && replayable(t.orig) {
+		h.serve(w, t.orig, append(slices.Clip(t.tried), t.backend))
 		return
 	}
 	http.Error(w, "bad gateway", http.StatusBadGateway)

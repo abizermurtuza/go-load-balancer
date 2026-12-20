@@ -122,3 +122,25 @@ func TestNoRetryForRequestWithBody(t *testing.T) {
 		t.Fatal("POST with body was replayed to another backend")
 	}
 }
+
+func TestRetrySkipsBackendThatFailed(t *testing.T) {
+	var hits atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		panic(http.ErrAbortHandler) // drop the connection without a response
+	}))
+	defer s.Close()
+	b := backendFor(t, s)
+	lb := httptest.NewServer(New(pool.New([]*pool.Backend{b}, pool.RoundRobin()), 2))
+	defer lb.Close()
+
+	if code, _ := get(t, lb.URL); code != http.StatusBadGateway {
+		t.Fatalf("only backend failed: got %d, want 502", code)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("backend hit %d times, want 1: a retry went back to the backend that failed", hits.Load())
+	}
+	if !b.Alive() {
+		t.Fatal("one failure is below the threshold: want still alive")
+	}
+}

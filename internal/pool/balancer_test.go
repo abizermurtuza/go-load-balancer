@@ -85,3 +85,37 @@ func TestLeastConn(t *testing.T) {
 		t.Fatal("all dead: want nil")
 	}
 }
+
+func TestFailureThreshold(t *testing.T) {
+	b := backends(1)[0]
+	if b.RecordFailure(3) || b.RecordFailure(3) || !b.Alive() {
+		t.Fatal("2 of 3 failures: want still alive")
+	}
+	b.RecordSuccess()
+	if b.RecordFailure(3) || b.RecordFailure(3) || !b.Alive() {
+		t.Fatal("success should reset the count")
+	}
+	if !b.RecordFailure(3) || b.Alive() {
+		t.Fatal("3rd failure in a row: want just died")
+	}
+	if b.RecordFailure(3) {
+		t.Fatal("already dead: must not report dying again")
+	}
+	b.SetAlive(true) // health check recovered it
+	if b.RecordFailure(3) || !b.Alive() {
+		t.Fatal("recovery should reset the count")
+	}
+}
+
+func TestNextExcludes(t *testing.T) {
+	bs := backends(2)
+	p := New(bs, RoundRobin())
+	for i := 0; i < 4; i++ {
+		if p.Next(bs[0]) != bs[1] {
+			t.Fatal("returned an excluded backend")
+		}
+	}
+	if p.Next(bs...) != nil {
+		t.Fatal("everything excluded: want nil")
+	}
+}
