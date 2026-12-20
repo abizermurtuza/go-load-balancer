@@ -1,0 +1,7 @@
+{
+  "listen": ":8080",
+  "algorithm": "round-robin",
+  "retries": 2,
+  "backends": ["http://localhost:9001", "http://localhost:9002"],
+  "health": { "path": "/health", "interval": "5s", "timeout": "2s" }
+}
