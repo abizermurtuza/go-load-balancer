@@ -54,7 +54,7 @@ Measured with `cmd/loadtest`: 32 workers sending `GET /` for 10 s. The load gene
 - **Where the overhead goes:** proxying doubles the network hops, and with everything sharing one machine, the CPU profile puts most of the time in the Go scheduler and Windows socket syscalls rather than in the balancer's own code. Connections to the backends are reused (no TIME_WAIT growth under load). Pooling the proxy's 32 KB copy buffers halved memory per request but did not improve speed, so it was left out.
 - Adding backends doesn't raise throughput here, because they share the same CPU as the balancer and the load generator. Spreading the backends across machines would.
 
-To reproduce, run three backends, the balancer and:
+To reproduce, start the backends and the balancer as in "Run it" (add a third backend to the config for the 3-backend rows), then:
 
 ```sh
 go run ./cmd/loadtest -url http://localhost:8080 -c 32 -d 10s
