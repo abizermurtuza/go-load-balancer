@@ -11,6 +11,7 @@ An HTTP load balancer written in Go using only the standard library.
 - The server and the transport have timeouts. On Ctrl+C (SIGINT) or SIGTERM, in-flight requests finish before the process exits.
 - `-metrics :9100` serves Prometheus metrics on a separate port: per-backend up/down, in-flight requests, responses by status class, connection errors and a latency histogram, plus retries and the errors the balancer returned itself. I wrote the format by hand, so there are no dependencies.
 - Every proxied request gets `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`.
+- Optional rate limiting per client IP, shared by every balancer through [go-rate-limiter](https://github.com/abizermurtuza/go-rate-limiter). A client over its limit gets 429 with `Retry-After`. `X-Forwarded-For` counts only from proxies listed in `trusted_proxies`, and IPv6 clients are limited per /64. If no limiter node answers, a fallback rule applies inside the balancer. The rate limiter module is vendored, so after changing it run `go mod vendor` here.
 
 ## Run it
 
@@ -53,6 +54,12 @@ docker compose down
 | `backends` | absolute `http`/`https` URLs |
 | `health.path` | path to probe; 2xx or 3xx means healthy |
 | `health.interval`, `health.timeout` | Go durations such as `5s` |
+| `ratelimit` | optional; leave it out to turn rate limiting off. Changing it needs a restart |
+| `ratelimit.limiters` | `limiterd` URLs, spelled the same on every balancer |
+| `ratelimit.rule` | rule name from `limiterd`'s rules file |
+| `ratelimit.timeout` | per check, default `50ms`; a node that misses it is skipped until its next health probe |
+| `ratelimit.fallback` | `{"rate": 5, "burst": 10}`, applied by this balancer when no limiter answers |
+| `ratelimit.trusted_proxies` | CIDRs such as `10.0.0.0/8` whose `X-Forwarded-For` is believed |
 
 ## Test
 
@@ -81,6 +88,8 @@ A request uses one snapshot of the config for all its attempts, so a reload neve
 Proxying doubles the network hops. With everything on one machine, the CPU profile puts most of the time in the Go scheduler and Windows socket syscalls, and little in the balancer's own code. Connections to the backends are reused, with no TIME_WAIT growth under load. Pooling the proxy's 32 KB copy buffers halved memory per request but didn't make it faster, so I left it out.
 
 The Docker demo is faster than the native Windows runs because networking on Linux, inside Docker's VM, costs less per request. Adding backends doesn't raise throughput in these runs, since they share a CPU with the balancer and the load generator. Spreading the backends across machines would.
+
+With rate limiting on, checking every allowed request with a limiter node cost about 30% of throughput and 0.7 ms at p50 in one session on the same laptop (12.4-13.0k against 17.6-18.9k req/s). Those runs and the details are in the rate limiter's README.
 
 To reproduce, start the backends and the balancer as in "Run it" (add a third backend to the config for the 3-backend rows), then:
 
