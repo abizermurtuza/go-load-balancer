@@ -11,7 +11,7 @@ An HTTP load balancer written in Go using only the standard library.
 - The server and the transport have timeouts. On Ctrl+C (SIGINT) or SIGTERM, in-flight requests finish before the process exits.
 - `-metrics :9100` serves Prometheus metrics on a separate port: per-backend up/down, in-flight requests, responses by status class, connection errors and a latency histogram, plus retries and the errors the balancer returned itself. I wrote the format by hand, so there are no dependencies.
 - Every proxied request gets `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`.
-- Optional rate limiting per client IP, shared by every balancer through [go-rate-limiter](https://github.com/abizermurtuza/go-rate-limiter). A client over its limit gets 429 with `Retry-After`. `X-Forwarded-For` counts only from proxies listed in `trusted_proxies`, and IPv6 clients are limited per /64. If no limiter node answers, a fallback rule applies inside the balancer. The rate limiter module is vendored, so after changing it run `go mod vendor` here.
+- Optional rate limiting per client IP through [go-rate-limiter](https://github.com/abizermurtuza/go-rate-limiter), with one limit shared by every balancer. A client over its limit gets 429 with `Retry-After`. The balancer reads `X-Forwarded-For` only from proxies listed in `trusted_proxies`, and limits IPv6 clients per /64. If no limiter node answers, it applies a fallback rule itself. The limiter module is vendored: after changing it, run `go mod vendor` here.
 
 ## Run it
 
@@ -90,7 +90,7 @@ Proxying doubles the network hops. With everything on one machine, the CPU profi
 
 The Docker demo is faster than the native Windows runs because networking on Linux, inside Docker's VM, costs less per request. Adding backends doesn't raise throughput in these runs, since they share a CPU with the balancer and the load generator. Spreading the backends across machines would.
 
-With rate limiting on, checking every allowed request with a limiter node cost about 30% of throughput and 0.7-1.3 ms at p50 on the same laptop. With `"batch": 10`, throughput was within noise of no rate limiting (median 9,097 against 9,220 req/s in one session). Those runs and the details are in the rate limiter's README.
+With rate limiting on, checking every allowed request with a limiter node cost about 30% of throughput and 0.7-1.3 ms at p50 on the same laptop. With `"batch": 10`, throughput was within run-to-run noise of no rate limiting (median 9,097 against 9,220 req/s in one session). Those runs and the details are in the rate limiter's README.
 
 To reproduce, start the backends and the balancer as in "Run it" (add a third backend to the config for the 3-backend rows), then:
 
