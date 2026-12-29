@@ -67,6 +67,7 @@ const withRateLimit = `{
     "rule": "default",
     "timeout": "50ms",
     "fallback": {"rate": 5, "burst": 10},
+    "batch": 4,
     "trusted_proxies": ["10.0.0.0/8"]
   }
 }`
@@ -76,7 +77,7 @@ func TestParseConfigRateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rl := c.RateLimit; rl == nil || len(rl.trusted) != 1 || rl.Fallback.Burst != 10 || time.Duration(rl.Timeout) != 50*time.Millisecond {
+	if rl := c.RateLimit; rl == nil || len(rl.trusted) != 1 || rl.Fallback.Burst != 10 || rl.Batch != 4 || time.Duration(rl.Timeout) != 50*time.Millisecond {
 		t.Fatalf("ratelimit = %+v", c.RateLimit)
 	}
 	if c, _ := parseConfig([]byte(valid)); c.RateLimit != nil {
@@ -91,6 +92,7 @@ func TestParseConfigRateLimit(t *testing.T) {
 		"unknown field":    {`"burst": 10`, `"brust": 10`, "unknown field"},
 		"bare proxy IP":    {`10.0.0.0/8`, `10.0.0.1`, "want CIDR"},
 		"negative timeout": {`"50ms"`, `"-1s"`, "ratelimit.timeout"},
+		"negative batch":   {`"batch": 4`, `"batch": -1`, "ratelimit.batch"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

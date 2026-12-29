@@ -20,7 +20,7 @@ type Middleware struct {
 	c       *client.Client
 	trusted []netip.Prefix // proxies whose X-Forwarded-For is believed
 
-	decisions [2][3]atomic.Uint64 // [allowed, denied][client.Source], for metrics
+	decisions [2][client.Leased + 1]atomic.Uint64 // [allowed, denied][client.Source], for metrics
 }
 
 func New(next http.Handler, c *client.Client, trusted []netip.Prefix) *Middleware {
@@ -82,7 +82,7 @@ func isTrusted(ip netip.Addr, trusted []netip.Prefix) bool {
 func (m *Middleware) WriteMetrics(w io.Writer) {
 	fmt.Fprint(w, "# HELP lb_ratelimit_decisions_total Rate limit decisions, by result and by who decided.\n# TYPE lb_ratelimit_decisions_total counter\n")
 	for d, decision := range []string{"allowed", "denied"} {
-		for src := client.Remote; src <= client.Fallback; src++ {
+		for src := client.Remote; src <= client.Leased; src++ {
 			fmt.Fprintf(w, "lb_ratelimit_decisions_total{decision=%q,source=%q} %d\n", decision, src, m.decisions[d][src].Load())
 		}
 	}

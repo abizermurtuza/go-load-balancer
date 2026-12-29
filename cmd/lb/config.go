@@ -33,6 +33,7 @@ type rateLimit struct {
 	Rule           string       `json:"rule"`
 	Timeout        duration     `json:"timeout"`  // per check; 0 means 50 ms
 	Fallback       limiter.Rule `json:"fallback"` // applied here when no limiter answers
+	Batch          int          `json:"batch"`    // tokens taken per check and spent here; 0 checks every request
 	TrustedProxies []string     `json:"trusted_proxies"`
 
 	trusted []netip.Prefix // TrustedProxies, parsed during validation
@@ -113,6 +114,9 @@ func (rl *rateLimit) validate() []error {
 	}
 	if rl.Timeout < 0 {
 		errs = append(errs, errors.New("ratelimit.timeout must be >= 0"))
+	}
+	if rl.Batch < 0 {
+		errs = append(errs, errors.New("ratelimit.batch must be >= 0"))
 	}
 	if err := rl.Fallback.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("ratelimit.fallback: %w", err))
