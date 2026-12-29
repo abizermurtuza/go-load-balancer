@@ -34,16 +34,19 @@ type Result struct {
 	RetryAfter time.Duration // when denied: how long until one request would be allowed
 }
 
-// allow applies GCRA to a key whose stored TAT is tat. Both are nanoseconds on one
-// monotonic clock. It returns the TAT to store, which is tat unchanged on a denial.
-func (r Rule) allow(tat, now int64) (int64, Result) {
+// take applies GCRA for up to n tokens at once to a key whose stored TAT is tat. Both are
+// nanoseconds on one monotonic clock. It grants as many as are available, at most n, and
+// returns the TAT to store, which is tat unchanged when nothing is granted.
+func (r Rule) take(tat, now int64, n int) (int64, int, Result) {
 	interval := max(int64(float64(time.Second)/r.Rate), 1)
 	window := interval * int64(r.Burst)
-	next := max(tat, now) + interval
-	if earliest := next - window; now < earliest {
-		return tat, Result{RetryAfter: time.Duration(earliest - now)}
+	base := max(tat, now)
+	avail := int((now - (base - window)) / interval) // never negative: a stored TAT is at most now+window
+	if avail == 0 {
+		return tat, 0, Result{RetryAfter: time.Duration(base - window + interval - now)}
 	}
-	return next, Result{Allowed: true, Remaining: int((now - (next - window)) / interval)}
+	granted := min(n, avail)
+	return base + int64(granted)*interval, granted, Result{Allowed: true, Remaining: avail - granted}
 }
 
 // Limiter holds one TAT per key. Safe for concurrent use.
@@ -60,13 +63,20 @@ func New() *Limiter {
 
 // Allow decides one request for key under rule r and records it if allowed.
 func (l *Limiter) Allow(key string, r Rule) Result {
+	_, res := l.Take(key, r, 1)
+	return res
+}
+
+// Take grants up to n tokens for key at once (n < 1 counts as 1) and reports how many it
+// granted. Nothing granted means denied, with RetryAfter until one token is available.
+func (l *Limiter) Take(key string, r Rule, n int) (int, Result) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	tat, res := r.allow(l.tats[key], l.clock())
-	if res.Allowed {
+	tat, granted, res := r.take(l.tats[key], l.clock(), max(n, 1))
+	if granted > 0 {
 		l.tats[key] = tat
 	}
-	return res
+	return granted, res
 }
 
 // Len is the number of keys held.

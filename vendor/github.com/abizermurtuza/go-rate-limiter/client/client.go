@@ -27,7 +27,16 @@ type Config struct {
 	Timeout        time.Duration // per check and per health probe; 0 means 50 ms
 	HealthInterval time.Duration // how often dead nodes are probed; 0 means 1 s
 	Fallback       limiter.Rule  // applied in-process when no node answers
+	// Batch is how many tokens one check takes from the node. The rest are spent here, so
+	// a busy key costs one network call per Batch requests. 0 or 1 checks every request.
+	// Tokens held by one caller can't be spent through another, so keep Batch well under
+	// the rule's burst divided by the number of callers.
+	Batch int
 }
+
+// leaseTTL bounds how long leased tokens stay spendable, so a quiet key's leftovers expire
+// instead of building into a later burst. A var so tests can shorten it.
+var leaseTTL = time.Second
 
 // Source says who made a decision.
 type Source int
@@ -36,9 +45,10 @@ const (
 	Remote   Source = iota // the node that owns the key
 	Cached                 // a denial remembered from that node, still in force
 	Fallback               // the local limiter, because no node answered
+	Leased                 // a token taken earlier from the owner node in a batch
 )
 
-func (s Source) String() string { return [...]string{"limiter", "cache", "fallback"}[s] }
+func (s Source) String() string { return [...]string{"limiter", "cache", "fallback", "lease"}[s] }
 
 type node struct {
 	url   string
@@ -54,6 +64,12 @@ type Client struct {
 
 	mu     sync.Mutex
 	denied map[string]time.Time // key -> when the owner node's denial runs out
+	leases map[string]lease     // key -> tokens granted by its node, not yet spent
+}
+
+type lease struct {
+	tokens int
+	until  time.Time
 }
 
 // New validates cfg and starts health checks that run until ctx is done.
@@ -71,6 +87,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Rule == "" {
 		errs = append(errs, errors.New("rule is required"))
 	}
+	if cfg.Batch < 0 {
+		errs = append(errs, errors.New("batch must be >= 0"))
+	}
 	if err := cfg.Fallback.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("fallback: %w", err))
 	}
@@ -78,6 +97,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		cfg:    cfg,
 		local:  limiter.New(),
 		denied: map[string]time.Time{},
+		leases: map[string]lease{},
 		http: &http.Client{Transport: &http.Transport{
 			DialContext:         (&net.Dialer{Timeout: time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			MaxIdleConnsPerHost: 64,
@@ -104,17 +124,26 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 // Allow decides one request for key. It never fails: if no node answers, the local
 // fallback rule decides, so an outage of the limiter degrades limits instead of removing them.
 func (c *Client) Allow(ctx context.Context, key string) (limiter.Result, Source) {
-	if left, ok := c.cachedDenial(key); ok {
-		return limiter.Result{RetryAfter: left}, Cached
+	if res, src, ok := c.decideLocally(key); ok {
+		return res, src
 	}
 	if n := c.owner(key); n != nil {
-		res, err := c.check(ctx, n, key)
+		res, granted, err := c.check(ctx, n, key)
 		if err == nil {
+			c.mu.Lock()
 			if !res.Allowed {
-				c.mu.Lock()
 				c.denied[key] = time.Now().Add(res.RetryAfter)
-				c.mu.Unlock()
+			} else if granted > 1 {
+				l := c.leases[key]
+				if !time.Now().Before(l.until) {
+					l.tokens = 0
+				}
+				l.tokens += granted - 1 // one is spent on this request
+				l.until = time.Now().Add(leaseTTL)
+				c.leases[key] = l
+				res.Remaining += l.tokens
 			}
+			c.mu.Unlock()
 			return res, Remote
 		}
 		// a timeout or error takes the node out until a health probe passes: its keys move to
@@ -140,18 +169,26 @@ func (c *Client) Nodes() []NodeState {
 	return s
 }
 
-func (c *Client) cachedDenial(key string) (time.Duration, bool) {
+// decideLocally answers from a denial still in force or a leased token, without a network call.
+func (c *Client) decideLocally(key string) (limiter.Result, Source, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until, ok := c.denied[key]
-	if !ok {
-		return 0, false
+	now := time.Now()
+	if until, ok := c.denied[key]; ok {
+		if left := until.Sub(now); left > 0 {
+			return limiter.Result{RetryAfter: left}, Cached, true
+		}
+		delete(c.denied, key)
 	}
-	if left := time.Until(until); left > 0 {
-		return left, true
+	if l, ok := c.leases[key]; ok {
+		if l.tokens > 0 && now.Before(l.until) {
+			l.tokens--
+			c.leases[key] = l
+			return limiter.Result{Allowed: true, Remaining: l.tokens}, Leased, true
+		}
+		delete(c.leases, key)
 	}
-	delete(c.denied, key)
-	return 0, false
+	return limiter.Result{}, 0, false
 }
 
 // owner returns the healthy node with the highest score for key, or nil if none is healthy.
@@ -192,44 +229,51 @@ func mix(x uint64) uint64 {
 type checkRequest struct {
 	Key  string `json:"key"`
 	Rule string `json:"rule"`
+	N    int    `json:"n,omitempty"`
 }
 
 type checkResponse struct {
 	Allowed      bool  `json:"allowed"`
+	Granted      int   `json:"granted"`
 	Remaining    int   `json:"remaining"`
 	RetryAfterMs int64 `json:"retry_after_ms"`
 }
 
-func (c *Client) check(ctx context.Context, n *node, key string) (limiter.Result, error) {
-	body, err := json.Marshal(checkRequest{Key: key, Rule: c.cfg.Rule})
+// check asks node n for c.cfg.Batch tokens and returns the decision and how many it granted.
+func (c *Client) check(ctx context.Context, n *node, key string) (limiter.Result, int, error) {
+	body, err := json.Marshal(checkRequest{Key: key, Rule: c.cfg.Rule, N: c.cfg.Batch})
 	if err != nil {
-		return limiter.Result{}, err
+		return limiter.Result{}, 0, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url+"/check", bytes.NewReader(body))
 	if err != nil {
-		return limiter.Result{}, err
+		return limiter.Result{}, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return limiter.Result{}, err
+		return limiter.Result{}, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
-		return limiter.Result{}, fmt.Errorf("status %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+		return limiter.Result{}, 0, fmt.Errorf("status %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
 	}
 	var cr checkResponse
 	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
-		return limiter.Result{}, err
+		return limiter.Result{}, 0, err
 	}
 	_, _ = io.Copy(io.Discard, resp.Body) // read to the end so the connection is reused
-	return limiter.Result{Allowed: cr.Allowed, Remaining: cr.Remaining, RetryAfter: time.Duration(cr.RetryAfterMs) * time.Millisecond}, nil
+	granted := cr.Granted
+	if cr.Allowed {
+		granted = min(max(granted, 1), max(c.cfg.Batch, 1)) // a node that predates batching sends no granted; never trust more than asked
+	}
+	return limiter.Result{Allowed: cr.Allowed, Remaining: cr.Remaining, RetryAfter: time.Duration(cr.RetryAfterMs) * time.Millisecond}, granted, nil
 }
 
-// healthLoop probes dead nodes so they rejoin, and drops expired denials so the cache stays small.
+// healthLoop probes dead nodes so they rejoin, and drops expired denials and leases so the maps stay small.
 func (c *Client) healthLoop(ctx context.Context) {
 	t := time.NewTicker(c.cfg.HealthInterval)
 	defer t.Stop()
@@ -250,6 +294,11 @@ func (c *Client) healthLoop(ctx context.Context) {
 		for k, until := range c.denied {
 			if !until.After(now) {
 				delete(c.denied, k)
+			}
+		}
+		for k, l := range c.leases {
+			if l.tokens == 0 || !l.until.After(now) {
+				delete(c.leases, k)
 			}
 		}
 		c.mu.Unlock()
