@@ -86,7 +86,7 @@ func TestWatchConfig(t *testing.T) {
 
 	var lb balancer
 	lb.apply(ctx, mustParse(t, first))
-	go lb.watchConfig(ctx, path, []byte(first), 10*time.Millisecond, ":8080")
+	go lb.watchConfig(ctx, path, []byte(first), 10*time.Millisecond, mustParse(t, first))
 	srv := httptest.NewServer(lb.handler)
 	defer srv.Close()
 

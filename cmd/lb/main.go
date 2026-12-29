@@ -11,6 +11,10 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/abizermurtuza/go-rate-limiter/client"
+
+	"loadbalancer/internal/ratelimit"
 )
 
 func main() {
@@ -37,11 +41,23 @@ func run(cfgPath, metricsAddr string) error {
 	defer stop()
 	var lb balancer
 	lb.apply(ctx, cfg)
-	go lb.watchConfig(ctx, cfgPath, data, 2*time.Second, cfg.Listen)
+	go lb.watchConfig(ctx, cfgPath, data, 2*time.Second, cfg)
+
+	var handler http.Handler = lb.handler
+	var limits *ratelimit.Middleware
+	if rl := cfg.RateLimit; rl != nil {
+		c, err := client.New(ctx, client.Config{Nodes: rl.Limiters, Rule: rl.Rule, Timeout: time.Duration(rl.Timeout), Fallback: rl.Fallback})
+		if err != nil {
+			return err
+		}
+		limits = ratelimit.New(lb.handler, c, rl.trusted)
+		handler = limits
+		slog.Info("rate limiting", "limiters", len(rl.Limiters), "rule", rl.Rule)
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           lb.handler,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		// shortcut: these cap uploads and downloads at about a minute, raise them for large files or streaming
 		ReadTimeout:  60 * time.Second,
@@ -53,7 +69,13 @@ func run(cfgPath, metricsAddr string) error {
 	slog.Info("listening", "addr", cfg.Listen, "algorithm", cfg.Algorithm, "backends", len(cfg.urls))
 
 	// a separate listener, so /metrics never shadows a backend path and can stay off the public port
-	metrics := &http.Server{Addr: metricsAddr, Handler: http.HandlerFunc(lb.handler.ServeMetrics), ReadHeaderTimeout: 10 * time.Second}
+	serveMetrics := func(w http.ResponseWriter, r *http.Request) {
+		lb.handler.ServeMetrics(w, r)
+		if limits != nil {
+			limits.WriteMetrics(w)
+		}
+	}
+	metrics := &http.Server{Addr: metricsAddr, Handler: http.HandlerFunc(serveMetrics), ReadHeaderTimeout: 10 * time.Second}
 	if metricsAddr != "" {
 		go func() { errc <- metrics.ListenAndServe() }()
 		slog.Info("serving metrics", "addr", metricsAddr)
