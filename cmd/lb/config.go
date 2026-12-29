@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/abizermurtuza/go-rate-limiter/limiter"
 )
 
 type config struct {
@@ -20,8 +23,19 @@ type config struct {
 		Interval duration `json:"interval"`
 		Timeout  duration `json:"timeout"`
 	} `json:"health"`
+	RateLimit *rateLimit `json:"ratelimit"` // optional; off when absent
 
 	urls []*url.URL // Backends, parsed during validation
+}
+
+type rateLimit struct {
+	Limiters       []string     `json:"limiters"` // limiterd URLs, spelled the same on every balancer
+	Rule           string       `json:"rule"`
+	Timeout        duration     `json:"timeout"`  // per check; 0 means 50 ms
+	Fallback       limiter.Rule `json:"fallback"` // applied here when no limiter answers
+	TrustedProxies []string     `json:"trusted_proxies"`
+
+	trusted []netip.Prefix // TrustedProxies, parsed during validation
 }
 
 // duration reads a Go duration string such as "5s" from JSON.
@@ -75,8 +89,41 @@ func parseConfig(data []byte) (*config, error) {
 	if c.Health.Timeout <= 0 {
 		errs = append(errs, errors.New("health.timeout must be > 0"))
 	}
+	if c.RateLimit != nil {
+		errs = append(errs, c.RateLimit.validate()...)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	return &c, nil
+}
+
+func (rl *rateLimit) validate() []error {
+	var errs []error
+	if len(rl.Limiters) == 0 {
+		errs = append(errs, errors.New("ratelimit.limiters: at least one limiter URL is required"))
+	}
+	for _, raw := range rl.Limiters {
+		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("ratelimit limiter %q: want an absolute http(s) URL", raw))
+		}
+	}
+	if rl.Rule == "" {
+		errs = append(errs, errors.New("ratelimit.rule is required"))
+	}
+	if rl.Timeout < 0 {
+		errs = append(errs, errors.New("ratelimit.timeout must be >= 0"))
+	}
+	if err := rl.Fallback.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("ratelimit.fallback: %w", err))
+	}
+	for _, raw := range rl.TrustedProxies {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("ratelimit trusted proxy %q: want CIDR like 10.0.0.0/8", raw))
+			continue
+		}
+		rl.trusted = append(rl.trusted, p.Masked())
+	}
+	return errs
 }
