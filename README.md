@@ -58,6 +58,7 @@ docker compose down
 | `ratelimit.limiters` | `limiterd` URLs, spelled the same on every balancer |
 | `ratelimit.rule` | rule name from `limiterd`'s rules file |
 | `ratelimit.timeout` | per check, default `50ms`; a node that misses it is skipped until its next health probe |
+| `ratelimit.batch` | tokens taken per check and spent here for up to 1 s, so one check covers that many requests; `0` checks every request. Keep it well under the rule's burst divided by the number of balancers |
 | `ratelimit.fallback` | `{"rate": 5, "burst": 10}`, applied by this balancer when no limiter answers |
 | `ratelimit.trusted_proxies` | CIDRs such as `10.0.0.0/8` whose `X-Forwarded-For` is believed |
 
@@ -89,7 +90,7 @@ Proxying doubles the network hops. With everything on one machine, the CPU profi
 
 The Docker demo is faster than the native Windows runs because networking on Linux, inside Docker's VM, costs less per request. Adding backends doesn't raise throughput in these runs, since they share a CPU with the balancer and the load generator. Spreading the backends across machines would.
 
-With rate limiting on, checking every allowed request with a limiter node cost about 30% of throughput and 0.7 ms at p50 in one session on the same laptop (12.4-13.0k against 17.6-18.9k req/s). Those runs and the details are in the rate limiter's README.
+With rate limiting on, checking every allowed request with a limiter node cost about 30% of throughput and 0.7-1.3 ms at p50 on the same laptop. With `"batch": 10`, throughput was within noise of no rate limiting (median 9,097 against 9,220 req/s in one session). Those runs and the details are in the rate limiter's README.
 
 To reproduce, start the backends and the balancer as in "Run it" (add a third backend to the config for the 3-backend rows), then:
 
