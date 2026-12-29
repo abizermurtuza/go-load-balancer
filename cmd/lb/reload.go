@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"reflect"
 	"time"
 
 	"loadbalancer/internal/pool"
@@ -54,7 +55,8 @@ func (b *balancer) apply(ctx context.Context, cfg *config) {
 // watchConfig polls path and applies the config whenever the file's contents change.
 // An invalid edit is logged and ignored, so the balancer keeps running on the last good config.
 // Polling instead of SIGHUP works the same on Windows, Linux and in containers.
-func (b *balancer) watchConfig(ctx context.Context, path string, last []byte, every time.Duration, listen string) {
+// first is the config the process started with, for the settings that need a restart.
+func (b *balancer) watchConfig(ctx context.Context, path string, last []byte, every time.Duration, first *config) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -73,8 +75,12 @@ func (b *balancer) watchConfig(ctx context.Context, path string, last []byte, ev
 			slog.Error("config reload rejected, keeping the current config", "err", err)
 			continue
 		}
-		if cfg.Listen != listen {
-			slog.Warn("changing the listen address needs a restart", "current", listen, "new", cfg.Listen)
+		if cfg.Listen != first.Listen {
+			slog.Warn("changing the listen address needs a restart", "current", first.Listen, "new", cfg.Listen)
+		}
+		// shortcut: the limiter client is built once at startup, rebuild it in apply if ratelimit edits must apply live
+		if !reflect.DeepEqual(cfg.RateLimit, first.RateLimit) {
+			slog.Warn("changing ratelimit needs a restart; the old settings stay in force")
 		}
 		b.apply(ctx, cfg)
 		slog.Info("config reloaded", "algorithm", cfg.Algorithm, "retries", cfg.Retries, "backends", len(cfg.urls))
