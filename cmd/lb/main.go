@@ -46,7 +46,7 @@ func run(cfgPath, metricsAddr string) error {
 	var handler http.Handler = lb.handler
 	var limits *ratelimit.Middleware
 	if rl := cfg.RateLimit; rl != nil {
-		c, err := client.New(ctx, client.Config{Nodes: rl.Limiters, Rule: rl.Rule, Timeout: time.Duration(rl.Timeout), Fallback: rl.Fallback})
+		c, err := client.New(ctx, client.Config{Nodes: rl.Limiters, Rule: rl.Rule, Timeout: time.Duration(rl.Timeout), Fallback: rl.Fallback, Batch: rl.Batch})
 		if err != nil {
 			return err
 		}
